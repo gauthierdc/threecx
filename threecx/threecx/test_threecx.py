@@ -1,10 +1,11 @@
 import datetime
+from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from threecx.api import crm
-from threecx.tasks import OVERLAP, call_from_xapi, classify_xapi_rows, period_start
+from threecx.tasks import OVERLAP, call_from_xapi, classify_xapi_rows, period_start, sync_call_history
 from threecx.threecx.call_logs import upsert_call, utc_to_local
 
 
@@ -250,6 +251,78 @@ class TestThreeCX(FrappeTestCase):
 		self.assertIn("threecx.api.desk.recording", log.recording_url)
 		logs = frappe.get_all("Call Log", filters={"threecx_cdr_id": "main-rec"})
 		self.assertEqual(len(logs), 1)
+
+	def test_sync_call_history_imports_external_calls_and_counts_skips(self):
+		"""Couvre la boucle de sync_call_history (zip ligne / (appel, motif))."""
+		settings = frappe.get_single("ThreeCX Settings")
+		settings.sync_lookback_hours = 48
+		settings.last_sync = frappe.utils.now_datetime()
+		settings.save()
+		frappe.clear_document_cache("ThreeCX Settings", "ThreeCX Settings")
+
+		rows = [
+			{
+				"Indent": 1,
+				"Direction": "Entrant",
+				"Answered": True,
+				"SourceCallerId": "0612345678",
+				"DestinationDn": "101",
+				"StartTime": "2026-11-14T09:00:20Z",
+				"TalkingDuration": "PT1M",
+				"MainCallHistoryId": "sync-loop-1",
+				"Recordings": [{"Id": 91}],
+			},
+			{
+				"Indent": 2,
+				"Direction": "Interne",
+				"SourceType": 0,
+				"SourceDn": "101",
+				"DestinationType": 0,
+				"DestinationDn": "102",
+				"StartTime": "2026-11-14T09:00:25Z",
+				"MainCallHistoryId": "sync-loop-1",
+			},
+			{
+				"Indent": 1,
+				"Direction": "Internal",
+				"SourceType": 0,
+				"DestinationType": 0,
+				"SourceDn": "101",
+				"DestinationDn": "103",
+				"StartTime": "2026-11-14T09:30:00Z",
+				"MainCallHistoryId": "sync-loop-internal",
+			},
+		]
+		with (
+			patch("threecx.tasks.ThreeCXClient") as client_cls,
+			patch("frappe.db.commit"),
+			patch("frappe.log_error") as log_error,
+		):
+			client_cls.return_value.call_log.return_value = rows
+			stats = sync_call_history(manual=True, ignore_last_sync=1)
+
+		period_from, period_to = client_cls.return_value.call_log.call_args.args
+		self.assertAlmostEqual((period_to - period_from).total_seconds(), 48 * 3600, delta=120)
+		self.assertEqual(stats["rows"], 3)
+		self.assertEqual(stats["synced"], 1)
+		self.assertEqual(stats["skipped"], 2)
+		self.assertEqual(stats["errors"], 0)
+		self.assertEqual(stats["skipped_reasons"], {"subrow": 1, "internal": 1})
+		self.assertTrue(stats["ignore_last_sync"])
+		self.assertTrue(stats["diagnostic_logged"])
+		self.assertEqual(stats["diagnostic_title"], "Synchro 3CX : échantillon de lignes ignorées")
+		log_error.assert_called_once()
+		self.assertEqual(log_error.call_args.kwargs["title"], "Synchro 3CX : échantillon de lignes ignorées")
+
+		logs = frappe.get_all(
+			"Call Log",
+			filters={"threecx_cdr_id": "sync-loop-1"},
+			fields=["name", "threecx_recording_id", "threecx_call_type"],
+		)
+		self.assertEqual(len(logs), 1)
+		self.assertEqual(logs[0].threecx_recording_id, 91)
+		self.assertEqual(logs[0].threecx_call_type, "Inbound")
+		self.assertFalse(frappe.db.exists("Call Log", {"threecx_cdr_id": "sync-loop-internal"}))
 
 	def test_period_start_can_ignore_last_sync(self):
 		now = datetime.datetime(2026, 12, 10, 15, 0, tzinfo=datetime.timezone.utc)
