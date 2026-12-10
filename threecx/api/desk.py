@@ -120,11 +120,12 @@ def test_connection():
 
 
 @frappe.whitelist(methods=["POST"])
-def sync_now():
+def sync_now(ignore_last_sync=0):
+	"""Relit le journal 3CX. `ignore_last_sync` rejoue la profondeur configurée (pas last_sync)."""
 	frappe.only_for("System Manager")
 	from threecx.tasks import sync_call_history
 
 	try:
-		return sync_call_history(manual=True)
+		return sync_call_history(manual=True, ignore_last_sync=ignore_last_sync)
 	except ThreeCXError as e:
 		frappe.throw(str(e))

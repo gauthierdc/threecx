@@ -193,13 +193,14 @@
    "fieldtype": "Check",
    "label": "Activer la synchronisation",
    "default": "0",
-   "description": "Toutes les 15 minutes, importe le journal d'appels 3CX (y compris appels non identifiés), avec transcription, résumé et score de sentiment quand ils existent. Complète les appels déjà journalisés par le template CRM."
+   "description": "Toutes les 15 minutes, importe le journal d'appels 3CX (y compris appels non identifiés), avec transcription, résumé, score de sentiment et enregistrement quand ils existent. Complète les appels déjà journalisés par le template CRM."
   },
   {
    "fieldname": "sync_lookback_hours",
    "fieldtype": "Int",
    "label": "Profondeur de la première synchro (heures)",
-   "default": "24"
+   "default": "24",
+   "description": "Fenêtre relue à la première synchronisation, et lors d'une synchronisation manuelle qui ignore la dernière synchronisation."
   },
   {
    "fieldname": "sync_column_break",
