@@ -1,9 +1,11 @@
+import datetime
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from threecx.api import crm
-from threecx.tasks import call_from_xapi
-from threecx.threecx.call_logs import upsert_call
+from threecx.tasks import OVERLAP, call_from_xapi, classify_xapi_rows, period_start
+from threecx.threecx.call_logs import upsert_call, utc_to_local
 
 
 class TestThreeCX(FrappeTestCase):
@@ -85,7 +87,177 @@ class TestThreeCX(FrappeTestCase):
 
 	def test_internal_xapi_rows_are_skipped(self):
 		self.assertIsNone(call_from_xapi({"Direction": "Internal", "StartTime": "2026-11-14T09:00:00Z"}))
-		self.assertIsNone(call_from_xapi({"Direction": "Inbound", "Indent": 1}))
+		internal = {
+			"Indent": 1,
+			"SourceType": 0,
+			"DestinationType": 0,
+			"SourceDn": "101",
+			"DestinationDn": "102",
+			"StartTime": "2026-11-14T09:00:00Z",
+			"MainCallHistoryId": "internal-1",
+		}
+		call, reason = classify_xapi_rows([internal])[0]
+		self.assertIsNone(call)
+		self.assertEqual(reason, "internal")
+
+	def test_main_row_with_nonzero_indent_is_imported(self):
+		"""Depuis 3CX V20 U6, la ligne principale arrive avec Indent 1 (plus 0)."""
+		call = call_from_xapi(
+			{
+				"Indent": 1,
+				"Direction": "Entrant",
+				"Answered": True,
+				"SourceCallerId": "0612345678",
+				"DestinationDn": "101",
+				"StartTime": "2026-11-14T09:00:20.4413917Z",
+				"TalkingDuration": "PT1M",
+				"MainCallHistoryId": "indent-1",
+			}
+		)
+		self.assertEqual(call.threecx_call_type, "Inbound")
+		self.assertEqual(call.external_number, "0612345678")
+		self.assertEqual(call.agent, "101")
+		self.assertEqual(call.duration, 60)
+		self.assertEqual(call.cdr_id, "indent-1")
+
+	def test_direction_words_and_dn_types(self):
+		incoming = call_from_xapi(
+			{
+				"Direction": "Incoming",
+				"Answered": False,
+				"SourceCallerId": "« Dupont » <+33142000000>",
+				"DestinationDn": "Ext.101",
+				"StartTime": "2026-11-14T09:00:00Z",
+			}
+		)
+		self.assertEqual(incoming.threecx_call_type, "Missed")
+		self.assertEqual(incoming.external_number, "+33142000000")
+		self.assertEqual(incoming.agent, "101")
+
+		outbound = call_from_xapi(
+			{
+				"Direction": "Sortant",
+				"CallType": "Outgoing",
+				"Answered": True,
+				"SourceType": "0",
+				"SourceDn": "102",
+				"SourceDisplayName": "Paul",
+				"DestinationType": 1,
+				"DestinationCallerId": "01 40 50 60 70",
+				"StartTime": "2026-11-14T11:00:00Z",
+				"Indent": "1",
+			}
+		)
+		self.assertEqual(outbound.threecx_call_type, "Outbound")
+		self.assertEqual(outbound.external_number, "01 40 50 60 70")
+		self.assertEqual(outbound.agent, "102")
+		self.assertEqual(outbound.agent_name, "Paul")
+
+		inferred = call_from_xapi(
+			{
+				"Indent": 1,
+				"Direction": "",
+				"Answered": False,
+				"SourceType": 1,
+				"SourceCallerId": "0611111111",
+				"DestinationType": 4,
+				"DestinationDn": "800",
+				"DestinationDisplayName": "Accueil",
+				"StartTime": "2026-11-14T12:00:00Z",
+				"MainCallHistoryId": "queue-missed",
+			}
+		)
+		self.assertEqual(inferred.threecx_call_type, "Missed")
+		self.assertEqual(inferred.queue, "800")
+		self.assertIsNone(inferred.agent)
+
+		self.assertIsNone(utc_to_local("0001-01-01T00:00:00.0000000+00:00"))
+		call, reason = classify_xapi_rows(
+			[
+				{
+					"Direction": "Inbound",
+					"SourceCallerId": "0612345678",
+					"DestinationDn": "101",
+					"StartTime": "0001-01-01T00:00:00.0000000Z",
+				}
+			]
+		)[0]
+		self.assertIsNone(call)
+		self.assertEqual(reason, "no_start")
+
+	def test_segments_collapse_to_one_call_and_keep_the_recording(self):
+		rows = [
+			{
+				"Indent": 1,
+				"Direction": None,
+				"Answered": False,
+				"SourceType": 1,
+				"SourceCallerId": "0612345678",
+				"SourceDisplayName": "Jeanne Test3CX",
+				"DestinationType": 4,
+				"DestinationDn": "800",
+				"StartTime": "2026-11-14T09:00:00Z",
+				"TalkingDuration": "PT2M5S",
+				"MainCallHistoryId": "main-rec",
+				"CallHistoryId": "seg-trunk",
+			},
+			{
+				"Indent": 2,
+				"Direction": "Interne",
+				"Answered": True,
+				"SourceType": 4,
+				"SourceDn": "800",
+				"DestinationType": 0,
+				"DestinationDn": "101",
+				"DestinationDisplayName": "Accueil",
+				"StartTime": "2026-11-14T09:00:12Z",
+				"TalkingDuration": "PT1M50S",
+				"MainCallHistoryId": "main-rec",
+				"CallHistoryId": "seg-ext",
+				"Recordings": [{"Id": 55, "Transcription": "Bonjour, je voudrais un devis."}],
+				"DstRecId": 0,
+			},
+			{
+				"Indent": 1,
+				"Direction": "Outbound",
+				"Answered": False,
+				"SourceType": 0,
+				"SourceDn": "101",
+				"DestinationType": 1,
+				"DestinationCallerId": "0140506070",
+				"StartTime": "2026-11-14T10:00:00Z",
+				"MainCallHistoryId": "other-call",
+				"DstRecId": 77,
+			},
+		]
+		classified = classify_xapi_rows(rows)
+		self.assertEqual([reason for _call, reason in classified], [None, "subrow", None])
+		trunk, _extension, other = (call for call, _reason in classified)
+		self.assertEqual(trunk.threecx_call_type, "Inbound")
+		self.assertEqual(trunk.external_number, "0612345678")
+		self.assertEqual(trunk.agent, "101")
+		self.assertEqual(trunk.agent_name, "Accueil")
+		self.assertEqual(trunk.queue, "800")
+		self.assertEqual(trunk.recording_id, 55)
+		self.assertEqual(trunk.transcription, "Bonjour, je voudrais un devis.")
+		self.assertEqual(trunk.cdr_id, "main-rec")
+		self.assertEqual(trunk.duration, 125)
+		self.assertEqual(other.recording_id, 77)
+		self.assertEqual(other.threecx_call_type, "Notanswered")
+
+		log = upsert_call(trunk)
+		self.assertEqual(log.threecx_recording_id, 55)
+		self.assertIn("threecx.api.desk.recording", log.recording_url)
+		logs = frappe.get_all("Call Log", filters={"threecx_cdr_id": "main-rec"})
+		self.assertEqual(len(logs), 1)
+
+	def test_period_start_can_ignore_last_sync(self):
+		now = datetime.datetime(2026, 12, 10, 15, 0, tzinfo=datetime.timezone.utc)
+		last = now - datetime.timedelta(minutes=20)
+		self.assertEqual(period_start(now, last, 24, False), last - OVERLAP)
+		self.assertEqual(period_start(now, last, 24, True), now - datetime.timedelta(hours=24))
+		self.assertEqual(period_start(now, None, 48, False), now - datetime.timedelta(hours=48))
+		self.assertEqual(period_start(now, last, None, True), now - datetime.timedelta(hours=24))
 
 	def test_lead_and_its_contact_are_one_match(self):
 		lead = frappe.get_doc(

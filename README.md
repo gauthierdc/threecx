@@ -59,13 +59,29 @@ Console 3CX > Intégrations > API > Ajouter : cocher l'accès à l'**API de conf
 
 Si l'API répond 403, donner au client API le rôle *System Owner* sur le département de l'instance (souvent `DEFAULT`).
 
+**Synchroniser l'historique maintenant** ouvre un dialogue. Par défaut la synchro reprend depuis la dernière fois (avec 2 h de recouvrement, pour rattraper transcriptions et résumés). Cocher **Ignorer la dernière synchronisation** relit à la place la profondeur configurée (24 h par défaut) : à faire une fois après une correction, parce qu'une synchro qui n'a rien importé avance quand même la date de dernière synchronisation. On peut augmenter cette profondeur le temps de rattraper une période plus longue, puis la remettre.
+
+Le compte rendu indique, pour les lignes ignorées, le motif :
+
+| Motif | Signification |
+|---|---|
+| `subrow` | Autre segment du même appel (`MainCallHistoryId`) : un seul journal est créé |
+| `internal` | Appel interne (poste vers poste, file, IVR…) |
+| `direction` | Direction incompréhensible (ni le texte, ni `SourceType` / `DestinationType`) |
+| `no_number` | Appel externe sans numéro de correspondant exploitable |
+| `no_start` | Pas d'heure de début exploitable |
+
+Depuis 3CX V20 Update 6, la ligne principale d'un appel a souvent `Indent` ≥ 1, et `Direction` peut être vide ou dans la langue du PBX (« Entrant », « Sortant », « Incoming »…). La synchro ne se fie plus au seul mot anglais `inbound` / `outbound` : elle déduit la direction des types de postes (`1` = numéro externe) et regroupe les segments. L'identifiant d'enregistrement est pris sur le segment qui le porte (souvent le poste, dans `Recordings[].Id`, `SrcRecId` ou `DstRecId`), pour que l'écoute depuis l'ERP fonctionne même quand le modèle CRM ne transmet pas l'enregistrement.
+
 ### 5. Utilisateurs
 
 Dans chaque fiche Utilisateur : **Poste 3CX** (attribution des appels, click-to-call par API) et **Notification des appels entrants 3CX**.
 
 ## Points à valider sur votre PBX
 
-L'API XAPI n'a pas de documentation publique complète : la synchronisation s'appuie sur le schéma OpenAPI publié par 3CX (`3cx/xapi-tutorial`). À la première activation, lancer **Synchroniser l'historique maintenant** et vérifier le compte rendu (lignes lues / synchronisées / ignorées) ; les lignes en erreur sont dans le *Journal des erreurs* avec leur contenu brut.
+L'API XAPI n'a pas de documentation publique complète : la synchronisation s'appuie sur le schéma OpenAPI publié par 3CX (`3cx/xapi-tutorial`, `Pbx.CallLogData`). À la première activation, lancer **Synchroniser l'historique maintenant** (en ignorant la dernière synchronisation si une tentative précédente n'a rien importé) et vérifier le compte rendu : des appels externes doivent apparaître en « synchronisés », pas seulement en `internal` / `subrow`.
+
+Si tout est ignoré pour un motif inattendu (`direction`, `no_number`, `no_start`), ou lors d'une synchro manuelle qui ignore des lignes, un échantillon (3 lignes, textes longs retirés) est écrit dans le **Journal des erreurs** sous le titre **Synchro 3CX : échantillon de lignes ignorées**. Les lignes qui plantent à l'écriture portent le titre **Synchro 3CX : ligne en erreur**. La tâche planifiée (15 min) n'écrit cet échantillon que lorsque aucune ligne n'a pu être importée pour un motif inattendu, afin de ne pas remplir le journal avec les appels internes.
 
 ## Tests
 

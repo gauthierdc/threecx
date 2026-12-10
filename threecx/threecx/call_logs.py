@@ -66,7 +66,12 @@ def utc_to_local(value: datetime.datetime | int | float | str | None) -> datetim
 	if isinstance(value, int | float) or (isinstance(value, str) and value.isdigit()):
 		value = datetime.datetime.fromtimestamp(int(value) / 1000, tz=datetime.timezone.utc)
 	elif isinstance(value, str):
-		value = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+		# OData / .NET peut émettre 7 décimales ; datetime n'en garde que 6 (Python 3.10).
+		text = re.sub(r"(\.\d{6})\d+", r"\1", value.strip())
+		value = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+	# 0001-01-01 est la valeur vide du schéma, pas un appel.
+	if isinstance(value, datetime.datetime) and value.year < 1900:
+		return None
 	return convert_utc_to_system_timezone(value).replace(tzinfo=None)
 
 
