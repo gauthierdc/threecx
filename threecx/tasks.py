@@ -75,7 +75,8 @@ def sync_call_history(manual: bool = False, ignore_last_sync: bool = False) -> d
 	unexpected_samples: list[tuple[str, dict]] = []
 	routine_samples: list[tuple[str, dict]] = []
 
-	for row, call, reason in zip(rows, classify_xapi_rows(rows), strict=True):
+	# classify_xapi_rows renvoie (appel, motif) : le zip donne (ligne, (appel, motif)).
+	for row, (call, reason) in zip(rows, classify_xapi_rows(rows), strict=True):
 		if not call:
 			stats["skipped"] += 1
 			reason_counts[reason] = reason_counts.get(reason, 0) + 1
